@@ -1,1 +1,13 @@
- 
+build/
+build-*/
+
+# 系统,编辑器产物
+.DS_Store
+.vscode/
+compile_commands.json
+
+# 权重
+*.gguf
+
+# 模型编译产物
+models/*.bin
