@@ -1,0 +1,214 @@
+#include "mini_llama/ops.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace mini_llama {
+
+namespace {
+
+std::string format_shape(const std::vector<std::size_t> &shape) {
+  std::string out = "[";
+  for (std::size_t i = 0; i < shape.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    out += std::to_string(shape[i]);
+  }
+  out += "]";
+  return out;
+}
+
+void advance_index(std::vector<std::size_t> &idx,
+                   const std::vector<std::size_t> &shape) {
+  for (std::size_t d = shape.size(); d-- > 0;) {
+    if (++idx[d] < shape[d]) {
+      return;
+    }
+    idx[d] = 0;
+  }
+}
+
+} // namespace
+
+Tensor matmul(const Tensor &a, const Tensor &b) {
+  if (a.ndim() != 2 || b.ndim() != 2) {
+    throw std::invalid_argument("matmul: expected 2D tensors, got " +
+                                format_shape(a.shape()) + " and " +
+                                format_shape(b.shape()));
+  }
+  if (a.shape()[1] != b.shape()[0]) {
+    throw std::invalid_argument("matmul: inner dimension mismatch " +
+                                format_shape(a.shape()) + " vs " +
+                                format_shape(b.shape()));
+  }
+
+  const std::size_t m = a.shape()[0];
+  const std::size_t k = a.shape()[1];
+  const std::size_t n = b.shape()[1];
+
+  const auto &a_data = a.data();
+  const auto &b_data = b.data();
+  const std::size_t a_s0 = a.strides()[0];
+  const std::size_t a_s1 = a.strides()[1];
+  const std::size_t b_s0 = b.strides()[0];
+  const std::size_t b_s1 = b.strides()[1];
+
+  std::vector<float> out(m * n, 0.0f);
+  for (std::size_t i = 0; i < m; ++i) {
+    for (std::size_t j = 0; j < n; ++j) {
+      float sum = 0.0f;
+      for (std::size_t p = 0; p < k; ++p) {
+        sum += a_data[i * a_s0 + p * a_s1] * b_data[p * b_s0 + j * b_s1];
+      }
+      out[i * n + j] = sum;
+    }
+  }
+  return Tensor({m, n}, std::move(out));
+}
+
+Tensor linear(const Tensor &x, const Tensor &weight) {
+  if (x.ndim() != 1 && x.ndim() != 2) {
+    throw std::invalid_argument("linear: expected 1D or 2D input x, got " +
+                                format_shape(x.shape()));
+  }
+  if (weight.ndim() != 2) {
+    throw std::invalid_argument("linear: expected 2D weight, got " +
+                                format_shape(weight.shape()));
+  }
+
+  const std::size_t in_features = (x.ndim() == 1) ? x.shape()[0] : x.shape()[1];
+  if (weight.shape()[1] != in_features) {
+    throw std::invalid_argument("linear: in_features mismatch x=" +
+                                format_shape(x.shape()) + " vs weight=" +
+                                format_shape(weight.shape()));
+  }
+
+  const Tensor weight_t = weight.transpose(0, 1);
+  if (x.ndim() == 1) {
+    const Tensor x_2d = x.reshape({1, in_features});
+    const Tensor y_2d = matmul(x_2d, weight_t);
+    return y_2d.reshape({y_2d.shape()[1]});
+  }
+  return matmul(x, weight_t);
+}
+
+Tensor rmsnorm(const Tensor &x, const Tensor &weight, float eps) {
+  if (x.ndim() != 1 || weight.ndim() != 1) {
+    throw std::invalid_argument("rmsnorm: expected 1D tensors, got x=" +
+                                format_shape(x.shape()) + " and weight=" +
+                                format_shape(weight.shape()));
+  }
+  if (x.shape()[0] != weight.shape()[0]) {
+    throw std::invalid_argument("rmsnorm: shape mismatch x=" +
+                                format_shape(x.shape()) + " vs weight=" +
+                                format_shape(weight.shape()));
+  }
+  if (!std::isfinite(eps) || eps <= 0.0f) {
+    throw std::invalid_argument("rmsnorm: eps must be finite and positive");
+  }
+
+  const std::size_t n = x.shape()[0];
+  const auto &x_data = x.data();
+  const auto &w_data = weight.data();
+  const std::size_t x_stride = x.strides()[0];
+  const std::size_t w_stride = weight.strides()[0];
+
+  float sum_sq = 0.0f;
+  for (std::size_t i = 0; i < n; ++i) {
+    const float v = x_data[i * x_stride];
+    sum_sq += v * v;
+  }
+  const float scale = 1.0f / std::sqrt(sum_sq / static_cast<float>(n) + eps);
+
+  std::vector<float> out(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    out[i] = x_data[i * x_stride] * scale * w_data[i * w_stride];
+  }
+  return Tensor(x.shape(), std::move(out));
+}
+
+Tensor softmax(const Tensor &x) {
+  if (x.ndim() != 1) {
+    throw std::invalid_argument("softmax: expected 1D tensor, got " +
+                                format_shape(x.shape()));
+  }
+
+  const std::size_t n = x.shape()[0];
+  const auto &x_data = x.data();
+  const std::size_t stride = x.strides()[0];
+
+  float max_val = x_data[0];
+  for (std::size_t i = 1; i < n; ++i) {
+    const float v = x_data[i * stride];
+    if (v > max_val) {
+      max_val = v;
+    }
+  }
+
+  std::vector<float> out(n);
+  float sum = 0.0f;
+  for (std::size_t i = 0; i < n; ++i) {
+    out[i] = std::exp(x_data[i * stride] - max_val);
+    sum += out[i];
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    out[i] /= sum;
+  }
+  return Tensor(x.shape(), std::move(out));
+}
+
+Tensor silu(const Tensor &x) {
+  const auto &shape = x.shape();
+  std::vector<float> out(x.size());
+  std::vector<std::size_t> idx(shape.size(), 0);
+
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    const float v = x.at(idx);
+    out[i] = v / (1.0f + std::exp(-v));
+    advance_index(idx, shape);
+  }
+  return Tensor(shape, std::move(out));
+}
+
+Tensor add(const Tensor &a, const Tensor &b) {
+  if (a.shape() != b.shape()) {
+    throw std::invalid_argument("add: shape mismatch " +
+                                format_shape(a.shape()) + " vs " +
+                                format_shape(b.shape()));
+  }
+
+  const auto &shape = a.shape();
+  std::vector<float> out(a.size());
+  std::vector<std::size_t> idx(shape.size(), 0);
+
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    out[i] = a.at(idx) + b.at(idx);
+    advance_index(idx, shape);
+  }
+  return Tensor(shape, std::move(out));
+}
+
+Tensor mul(const Tensor &a, const Tensor &b) {
+  if (a.shape() != b.shape()) {
+    throw std::invalid_argument("mul: shape mismatch " +
+                                format_shape(a.shape()) + " vs " +
+                                format_shape(b.shape()));
+  }
+
+  const auto &shape = a.shape();
+  std::vector<float> out(a.size());
+  std::vector<std::size_t> idx(shape.size(), 0);
+
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    out[i] = a.at(idx) * b.at(idx);
+    advance_index(idx, shape);
+  }
+  return Tensor(shape, std::move(out));
+}
+
+} // namespace mini_llama
