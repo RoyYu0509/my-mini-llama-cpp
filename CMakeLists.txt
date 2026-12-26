@@ -45,6 +45,7 @@ if(MINI_LLAMA_BUILD_TESTS)
     add_executable(mini_llama_tests
         tests/test_smoke.cpp
         tests/test_tensor.cpp
+        tests/test_ops.cpp
     )
     target_link_libraries(mini_llama_tests PRIVATE mini_llama_core GTest::gtest_main)
     target_link_libraries(mini_llama_tests PRIVATE mini_llama_build_options) # (OPTIONAL 的) -Warning, -ASan 和 -UBSan 的 options
