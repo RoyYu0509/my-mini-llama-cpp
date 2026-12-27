@@ -54,26 +54,27 @@ Tensor matmul(const Tensor &a, const Tensor &b) {
 
   const auto &a_data = a.data();
   const auto &b_data = b.data();
-  const std::size_t a_s0 = a.strides()[0];
-  const std::size_t a_s1 = a.strides()[1];
-  const std::size_t b_s0 = b.strides()[0];
-  const std::size_t b_s1 = b.strides()[1];
+  const std::size_t a_row_stride = a.strides()[0];
+  const std::size_t a_col_stride = a.strides()[1];
+  const std::size_t b_row_stride = b.strides()[0];
+  const std::size_t b_col_stride = b.strides()[1];
 
   if (m != 0 && n > std::numeric_limits<std::size_t>::max() / m) {
     throw std::overflow_error("matmul: output size overflows size_t");
   }
   const std::size_t out_size = m * n;
-  std::vector<float> out(out_size, 0.0f);
+  std::vector<float> out_data(out_size, 0.0f);
   for (std::size_t i = 0; i < m; ++i) {
     for (std::size_t j = 0; j < n; ++j) {
       float sum = 0.0f;
       for (std::size_t p = 0; p < k; ++p) {
-        sum += a_data[i * a_s0 + p * a_s1] * b_data[p * b_s0 + j * b_s1];
+        sum += a_data[i * a_row_stride + p * a_col_stride] *
+               b_data[p * b_row_stride + j * b_col_stride];
       }
-      out[i * n + j] = sum;
+      out_data[i * n + j] = sum;
     }
   }
-  return Tensor({m, n}, std::move(out));
+  return Tensor({m, n}, std::move(out_data));
 }
 
 Tensor linear(const Tensor &x, const Tensor &weight) {
@@ -88,30 +89,30 @@ Tensor linear(const Tensor &x, const Tensor &weight) {
 
   const std::size_t in_features = (x.ndim() == 1) ? x.shape()[0] : x.shape()[1];
   if (weight.shape()[1] != in_features) {
-    throw std::invalid_argument("linear: in_features mismatch x=" +
-                                format_shape(x.shape()) + " vs weight=" +
-                                format_shape(weight.shape()));
+    throw std::invalid_argument(
+        "linear: in_features mismatch x=" + format_shape(x.shape()) +
+        " vs weight=" + format_shape(weight.shape()));
   }
 
-  const Tensor weight_t = weight.transpose(0, 1);
+  const Tensor weight_transposed = weight.transpose(0, 1);
   if (x.ndim() == 1) {
     const Tensor x_2d = x.reshape({1, in_features});
-    const Tensor y_2d = matmul(x_2d, weight_t);
+    const Tensor y_2d = matmul(x_2d, weight_transposed);
     return y_2d.reshape({y_2d.shape()[1]});
   }
-  return matmul(x, weight_t);
+  return matmul(x, weight_transposed);
 }
 
 Tensor rmsnorm(const Tensor &x, const Tensor &weight, float eps) {
   if (x.ndim() != 1 || weight.ndim() != 1) {
-    throw std::invalid_argument("rmsnorm: expected 1D tensors, got x=" +
-                                format_shape(x.shape()) + " and weight=" +
-                                format_shape(weight.shape()));
+    throw std::invalid_argument(
+        "rmsnorm: expected 1D tensors, got x=" + format_shape(x.shape()) +
+        " and weight=" + format_shape(weight.shape()));
   }
   if (x.shape()[0] != weight.shape()[0]) {
-    throw std::invalid_argument("rmsnorm: shape mismatch x=" +
-                                format_shape(x.shape()) + " vs weight=" +
-                                format_shape(weight.shape()));
+    throw std::invalid_argument(
+        "rmsnorm: shape mismatch x=" + format_shape(x.shape()) +
+        " vs weight=" + format_shape(weight.shape()));
   }
   if (!std::isfinite(eps) || eps <= 0.0f) {
     throw std::invalid_argument("rmsnorm: eps must be finite and positive");
@@ -119,22 +120,22 @@ Tensor rmsnorm(const Tensor &x, const Tensor &weight, float eps) {
 
   const std::size_t n = x.shape()[0];
   const auto &x_data = x.data();
-  const auto &w_data = weight.data();
+  const auto &weight_data = weight.data();
   const std::size_t x_stride = x.strides()[0];
-  const std::size_t w_stride = weight.strides()[0];
+  const std::size_t weight_stride = weight.strides()[0];
 
   float sum_sq = 0.0f;
   for (std::size_t i = 0; i < n; ++i) {
-    const float v = x_data[i * x_stride];
-    sum_sq += v * v;
+    const float x_val = x_data[i * x_stride];
+    sum_sq += x_val * x_val;
   }
   const float scale = 1.0f / std::sqrt(sum_sq / static_cast<float>(n) + eps);
 
-  std::vector<float> out(n);
+  std::vector<float> out_data(n);
   for (std::size_t i = 0; i < n; ++i) {
-    out[i] = x_data[i * x_stride] * scale * w_data[i * w_stride];
+    out_data[i] = x_data[i * x_stride] * scale * weight_data[i * weight_stride];
   }
-  return Tensor(x.shape(), std::move(out));
+  return Tensor(x.shape(), std::move(out_data));
 }
 
 Tensor softmax(const Tensor &x) {
@@ -145,39 +146,39 @@ Tensor softmax(const Tensor &x) {
 
   const std::size_t n = x.shape()[0];
   const auto &x_data = x.data();
-  const std::size_t stride = x.strides()[0];
+  const std::size_t x_stride = x.strides()[0];
 
   float max_val = x_data[0];
   for (std::size_t i = 1; i < n; ++i) {
-    const float v = x_data[i * stride];
-    if (v > max_val) {
-      max_val = v;
+    const float x_val = x_data[i * x_stride];
+    if (x_val > max_val) {
+      max_val = x_val;
     }
   }
 
-  std::vector<float> out(n);
+  std::vector<float> out_data(n);
   float sum = 0.0f;
   for (std::size_t i = 0; i < n; ++i) {
-    out[i] = std::exp(x_data[i * stride] - max_val);
-    sum += out[i];
+    out_data[i] = std::exp(x_data[i * x_stride] - max_val);
+    sum += out_data[i];
   }
   for (std::size_t i = 0; i < n; ++i) {
-    out[i] /= sum;
+    out_data[i] /= sum;
   }
-  return Tensor(x.shape(), std::move(out));
+  return Tensor(x.shape(), std::move(out_data));
 }
 
 Tensor silu(const Tensor &x) {
-  const auto &shape = x.shape();
-  std::vector<float> out(x.size());
-  std::vector<std::size_t> idx(shape.size(), 0);
+  const auto &x_shape = x.shape();
+  std::vector<float> out_data(x.size());
+  std::vector<std::size_t> idx(x_shape.size(), 0);
 
   for (std::size_t i = 0; i < x.size(); ++i) {
-    const float v = x.at(idx);
-    out[i] = v / (1.0f + std::exp(-v));
-    advance_index(idx, shape);
+    const float x_val = x.at(idx);
+    out_data[i] = x_val / (1.0f + std::exp(-x_val));
+    advance_index(idx, x_shape);
   }
-  return Tensor(shape, std::move(out));
+  return Tensor(x_shape, std::move(out_data));
 }
 
 Tensor add(const Tensor &a, const Tensor &b) {
@@ -187,15 +188,15 @@ Tensor add(const Tensor &a, const Tensor &b) {
                                 format_shape(b.shape()));
   }
 
-  const auto &shape = a.shape();
-  std::vector<float> out(a.size());
-  std::vector<std::size_t> idx(shape.size(), 0);
+  const auto &out_shape = a.shape();
+  std::vector<float> out_data(a.size());
+  std::vector<std::size_t> idx(out_shape.size(), 0);
 
   for (std::size_t i = 0; i < a.size(); ++i) {
-    out[i] = a.at(idx) + b.at(idx);
-    advance_index(idx, shape);
+    out_data[i] = a.at(idx) + b.at(idx);
+    advance_index(idx, out_shape);
   }
-  return Tensor(shape, std::move(out));
+  return Tensor(out_shape, std::move(out_data));
 }
 
 Tensor mul(const Tensor &a, const Tensor &b) {
@@ -205,15 +206,15 @@ Tensor mul(const Tensor &a, const Tensor &b) {
                                 format_shape(b.shape()));
   }
 
-  const auto &shape = a.shape();
-  std::vector<float> out(a.size());
-  std::vector<std::size_t> idx(shape.size(), 0);
+  const auto &out_shape = a.shape();
+  std::vector<float> out_data(a.size());
+  std::vector<std::size_t> idx(out_shape.size(), 0);
 
   for (std::size_t i = 0; i < a.size(); ++i) {
-    out[i] = a.at(idx) * b.at(idx);
-    advance_index(idx, shape);
+    out_data[i] = a.at(idx) * b.at(idx);
+    advance_index(idx, out_shape);
   }
-  return Tensor(shape, std::move(out));
+  return Tensor(out_shape, std::move(out_data));
 }
 
 } // namespace mini_llama
