@@ -17,8 +17,11 @@ using mini_llama::linear;
 using mini_llama::matmul;
 using mini_llama::mul;
 using mini_llama::rmsnorm;
+using mini_llama::rope;
+using mini_llama::RopeType;
 using mini_llama::silu;
 using mini_llama::softmax;
+using mini_llama::swiglu;
 using mini_llama::Tensor;
 
 std::string format_indices(const std::vector<std::size_t> &indices) {
@@ -345,6 +348,92 @@ TEST(OpsElementwiseTest, ThrowsOnShapeOrRankMismatchNoBroadcasting) {
   EXPECT_INVALID_ARG(mul(v3, m1x3), "mul:");
   EXPECT_INVALID_ARG(mul(m1x3, m2x3), "mul:");
   EXPECT_INVALID_ARG(mul(m2x3, m3x2), "mul:");
+}
+
+// ============================================================================
+// swiglu
+// ============================================================================
+
+TEST(OpsSwiGLUTest, IntegerAndFloatValues1DAnd2D) {
+  // 1D: y[i] = silu(gate[i]) * up[i]
+  const Tensor gate_int({4}, {-2.0f, 0.0f, 1.0f, 2.0f});
+  const Tensor up_int({4}, {3.0f, 5.0f, -2.0f, 4.0f});
+  const Tensor expected_int({4}, {-0.7152175f, 0.0f, -1.4621172f, 7.0463766f});
+  expect_tensor_allclose(swiglu(gate_int, up_int), expected_int);
+
+  // 2D float values
+  const Tensor gate_flt({2, 2}, {-1.5f, -0.25f, 0.75f, 2.5f});
+  const Tensor up_flt({2, 2}, {0.5f, -4.0f, 2.0f, -0.5f});
+  const Tensor expected_flt({2, 2},
+                            {-0.1368191f, 0.4378235f, 1.0187680f, -1.1551773f});
+  expect_tensor_allclose(swiglu(gate_flt, up_flt), expected_flt);
+}
+
+TEST(OpsSwiGLUTest, ThrowsOnShapeOrRankMismatch) {
+  const Tensor v3({3}, 1.0f);
+  const Tensor v4({4}, 1.0f);
+  const Tensor m1x3({1, 3}, 1.0f);
+  const Tensor m2x3({2, 3}, 1.0f);
+  const Tensor m3x2({3, 2}, 1.0f);
+
+  EXPECT_INVALID_ARG(swiglu(v3, v4), "swiglu:");
+  EXPECT_INVALID_ARG(swiglu(v3, m1x3), "swiglu:");
+  EXPECT_INVALID_ARG(swiglu(m1x3, m2x3), "swiglu:");
+  EXPECT_INVALID_ARG(swiglu(m2x3, m3x2), "swiglu:");
+}
+
+// ============================================================================
+// rope
+// ============================================================================
+
+TEST(OpsRopeTest, PositionZeroIsIdentity) {
+  const Tensor x({2, 4}, {1.0f, 2.0f, 3.0f, 4.0f, -0.5f, 1.5f, 0.25f, -2.0f});
+
+  expect_tensor_allclose(rope(x, 0), x);
+  expect_tensor_allclose(rope(x, 0, 10000.0f, RopeType::NeoX), x);
+}
+
+TEST(OpsRopeTest, NormalAndNeoXValues) {
+  // [n_heads=2, head_dim=4], pos=1, default theta=10000.0f
+  const Tensor x({2, 4}, {1.0f, 2.0f, 3.0f, 4.0f, -0.5f, 1.5f, 0.25f, -2.0f});
+
+  const Tensor expected_normal({2, 4},
+                               {-1.1426397f, 1.9220756f, 2.9598507f, 4.0297995f,
+                                -1.5323576f, 0.3897180f, 0.2699872f,
+                                -1.9974000f});
+  expect_tensor_allclose(rope(x, 1, 10000.0f, RopeType::Normal),
+                         expected_normal);
+
+  const Tensor expected_neox({2, 4},
+                             {-1.9841106f, 1.9599007f, 2.4623779f, 4.0197997f,
+                              -0.4805189f, 1.5199247f, -0.2856599f,
+                              -1.9849003f});
+  expect_tensor_allclose(rope(x, 1, 10000.0f, RopeType::NeoX), expected_neox);
+
+  // Custom theta=100.0f, pos=2 so both frequency pairs rotate noticeably
+  const Tensor x_single({1, 4}, {1.0f, 2.0f, 3.0f, 4.0f});
+  const Tensor expected_normal_p2({1, 4},
+                                  {-2.2347417f, 0.0770038f, 2.1455224f,
+                                   4.5162743f});
+  const Tensor expected_neox_p2({1, 4},
+                                {-3.1440391f, 1.1654558f, -0.3391431f,
+                                 4.3176050f});
+  expect_tensor_allclose(rope(x_single, 2, 100.0f, RopeType::Normal),
+                         expected_normal_p2);
+  expect_tensor_allclose(rope(x_single, 2, 100.0f, RopeType::NeoX),
+                         expected_neox_p2);
+}
+
+TEST(OpsRopeTest, ThrowsOnInvalidRankOrOddHeadDim) {
+  const Tensor t1d({4}, 1.0f);
+  const Tensor t3d({1, 2, 4}, 1.0f);
+  const Tensor odd_dim1({2, 1}, 1.0f);
+  const Tensor odd_dim3({2, 3}, 1.0f);
+
+  EXPECT_INVALID_ARG(rope(t1d, 1), "rope:");
+  EXPECT_INVALID_ARG(rope(t3d, 1), "rope:");
+  EXPECT_INVALID_ARG(rope(odd_dim1, 1), "rope:");
+  EXPECT_INVALID_ARG(rope(odd_dim3, 1), "rope:");
 }
 
 // ============================================================================
