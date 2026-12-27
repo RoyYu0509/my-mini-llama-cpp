@@ -1,8 +1,15 @@
 #pragma once
 
+#include <cstddef>
+
 #include "mini_llama/tensor.hpp"
 
 namespace mini_llama {
+
+enum class RopeType {
+  Normal, // Adjacent pairs: (2i, 2i + 1) (LLaMA native layout)
+  NeoX,   // Split-half pairs: (i, i + head_dim / 2) (Qwen / GPT-NeoX / HF)
+};
 
 // Matrix multiplication: C = A * B
 // a: [m, k], b: [k, n] -> [m, n]
@@ -35,5 +42,17 @@ Tensor add(const Tensor &a, const Tensor &b);
 // Element-wise multiplication (strictly same shape, no broadcasting):
 // a: [...], b: [...] -> [...]
 Tensor mul(const Tensor &a, const Tensor &b);
+
+// SwiGLU gated activation (single-pass fused, strictly same shape):
+// y[i] = silu(gate[i]) * up[i]
+// gate: [...], up: [...] -> [...]
+Tensor swiglu(const Tensor &gate, const Tensor &up);
+
+// Rotary Position Embedding (RoPE) for a single token's Q or K tensor:
+// x: [n_heads, head_dim] (head_dim must be positive and even)
+// -> [n_heads, head_dim] (returns a fresh Tensor, never mutates x)
+// pos: 0-based token position; theta: finite and > 0
+Tensor rope(const Tensor &x, std::size_t pos, float theta = 10000.0f,
+            RopeType type = RopeType::Normal);
 
 } // namespace mini_llama

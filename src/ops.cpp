@@ -217,4 +217,67 @@ Tensor mul(const Tensor &a, const Tensor &b) {
   return Tensor(out_shape, std::move(out_data));
 }
 
+Tensor swiglu(const Tensor &gate, const Tensor &up) {
+  if (gate.shape() != up.shape()) {
+    throw std::invalid_argument("swiglu: shape mismatch gate=" +
+                                format_shape(gate.shape()) + " vs up=" +
+                                format_shape(up.shape()));
+  }
+
+  const auto &out_shape = gate.shape();
+  std::vector<float> out_data(gate.size());
+  std::vector<std::size_t> idx(out_shape.size(), 0);
+  for (std::size_t i = 0; i < gate.size(); ++i) {
+    const float gate_val = gate.at(idx);
+    const float silu_val = gate_val / (1.0f + std::exp(-gate_val));
+    out_data[i] = silu_val * up.at(idx);
+    advance_index(idx, out_shape);
+  }
+  return Tensor(out_shape, std::move(out_data));
+}
+
+Tensor rope(const Tensor &x, std::size_t pos, float theta, RopeType type) {
+  if (x.ndim() != 2) {
+    throw std::invalid_argument("rope: expected [n_heads, head_dim], got " +
+                                format_shape(x.shape()));
+  }
+  const std::size_t n_heads = x.shape()[0];
+  const std::size_t head_dim = x.shape()[1];
+  if (head_dim == 0 || head_dim % 2 != 0) {
+    throw std::invalid_argument("rope: head_dim must be positive and even, got " +
+                                std::to_string(head_dim));
+  }
+  if (!std::isfinite(theta) || theta <= 0.0f) {
+    throw std::invalid_argument("rope: theta must be finite and positive");
+  }
+  if (type != RopeType::Normal && type != RopeType::NeoX) {
+    throw std::invalid_argument("rope: unknown RopeType");
+  }
+
+  const std::size_t half_dim = head_dim / 2;
+  const auto &x_data = x.data();
+  const auto &x_strides = x.strides();
+  std::vector<float> out_data(x.size());
+  for (std::size_t i = 0; i < half_dim; ++i) {
+    const std::size_t first_idx = type == RopeType::Normal ? 2 * i : i;
+    const std::size_t second_idx =
+        type == RopeType::Normal ? 2 * i + 1 : i + half_dim;
+    const double angle = pos / std::pow(theta, 2.0 * i / head_dim);
+    const double cos_angle = std::cos(angle);
+    const double sin_angle = std::sin(angle);
+
+    // All heads of this token use the same angle for pair i.
+    for (std::size_t h = 0; h < n_heads; ++h) {
+      const std::size_t x_base = h * x_strides[0];
+      const float first_val = x_data[x_base + first_idx * x_strides[1]];
+      const float second_val = x_data[x_base + second_idx * x_strides[1]];
+      out_data[h * head_dim + first_idx] =
+          first_val * cos_angle - second_val * sin_angle;
+      out_data[h * head_dim + second_idx] =
+          first_val * sin_angle + second_val * cos_angle;
+    }
+  }
+  return Tensor(x.shape(), std::move(out_data));
+}
+
 } // namespace mini_llama
