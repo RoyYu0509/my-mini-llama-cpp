@@ -4,6 +4,8 @@ build-*/
 # 系统,编辑器产物
 .DS_Store
 .vscode/
+.clangd
+.cache/
 compile_commands.json
 
 # 权重
@@ -11,3 +13,7 @@ compile_commands.json
 
 # 模型编译产物
 models/*.bin
+
+# 学习文档
+docs/
+*.html
