@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -58,7 +59,11 @@ Tensor matmul(const Tensor &a, const Tensor &b) {
   const std::size_t b_s0 = b.strides()[0];
   const std::size_t b_s1 = b.strides()[1];
 
-  std::vector<float> out(m * n, 0.0f);
+  if (m != 0 && n > std::numeric_limits<std::size_t>::max() / m) {
+    throw std::overflow_error("matmul: output size overflows size_t");
+  }
+  const std::size_t out_size = m * n;
+  std::vector<float> out(out_size, 0.0f);
   for (std::size_t i = 0; i < m; ++i) {
     for (std::size_t j = 0; j < n; ++j) {
       float sum = 0.0f;
