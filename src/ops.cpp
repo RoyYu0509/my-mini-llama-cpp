@@ -64,14 +64,27 @@ Tensor matmul(const Tensor &a, const Tensor &b) {
   }
   const std::size_t out_size = m * n;
   std::vector<float> out_data(out_size, 0.0f);
-  for (std::size_t i = 0; i < m; ++i) {
-    for (std::size_t j = 0; j < n; ++j) {
-      float sum = 0.0f;
+  if (b.is_contiguous()) {
+    // Row-major B: i-p-j keeps both B and output writes sequential.
+    for (std::size_t i = 0; i < m; ++i) {
       for (std::size_t p = 0; p < k; ++p) {
-        sum += a_data[i * a_row_stride + p * a_col_stride] *
-               b_data[p * b_row_stride + j * b_col_stride];
+        const float a_val = a_data[i * a_row_stride + p * a_col_stride];
+        for (std::size_t j = 0; j < n; ++j) {
+          out_data[i * n + j] += a_val * b_data[p * b_row_stride + j];
+        }
       }
-      out_data[i * n + j] = sum;
+    }
+  } else {
+    // Non-contiguous (e.g. transposed) B: i-j-p reads B sequentially along p.
+    for (std::size_t i = 0; i < m; ++i) {
+      for (std::size_t j = 0; j < n; ++j) {
+        float sum = 0.0f;
+        for (std::size_t p = 0; p < k; ++p) {
+          sum += a_data[i * a_row_stride + p * a_col_stride] *
+                 b_data[p * b_row_stride + j * b_col_stride];
+        }
+        out_data[i * n + j] = sum;
+      }
     }
   }
   return Tensor({m, n}, std::move(out_data));

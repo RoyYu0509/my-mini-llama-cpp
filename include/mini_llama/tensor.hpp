@@ -24,6 +24,7 @@ public:
   const std::vector<std::size_t> &strides() const noexcept;
   std::size_t size() const noexcept;
   std::size_t ndim() const noexcept;
+  bool is_contiguous() const noexcept;
   const std::vector<float> &data() const noexcept;
 
   float &at(const std::vector<std::size_t> &indices);
