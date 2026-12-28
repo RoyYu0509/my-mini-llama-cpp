@@ -63,7 +63,7 @@ std::size_t compute_flat_index(const std::vector<std::size_t>& shape,
 }
 
 bool is_row_major_contiguous(const std::vector<std::size_t>& shape,
-                             const std::vector<std::size_t>& strides) {
+                             const std::vector<std::size_t>& strides) noexcept {
     std::size_t expected_stride = 1;
     for (std::size_t i = shape.size(); i-- > 0;) {
         if (shape[i] != 1) {
@@ -102,6 +102,10 @@ std::size_t Tensor::size() const noexcept {
 
 std::size_t Tensor::ndim() const noexcept {
     return shape_.size();
+}
+
+bool Tensor::is_contiguous() const noexcept {
+    return is_row_major_contiguous(shape_, strides_);
 }
 
 const std::vector<float>& Tensor::data() const noexcept {

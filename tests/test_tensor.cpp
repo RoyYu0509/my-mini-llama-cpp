@@ -295,6 +295,24 @@ TEST(TensorBoundaryTest, ThreeDimensionalTransposeAndIndexing) {
   EXPECT_THROW((void)t_swapped.reshape({24}), std::runtime_error);
 }
 
+TEST(TensorBoundaryTest, IsContiguousTracksTransposeState) {
+  Tensor mat({2, 3}, {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
+  EXPECT_TRUE(mat.is_contiguous());
+
+  Tensor mat_t = mat.transpose(0, 1);
+  EXPECT_FALSE(mat_t.is_contiguous());
+  EXPECT_TRUE(mat_t.transpose(0, 1).is_contiguous());
+
+  Tensor vec_col({3, 1}, {1.0f, 2.0f, 3.0f});
+  EXPECT_TRUE(vec_col.transpose(0, 1).is_contiguous());
+
+  // 3D: swapping dim 0 and dim 1 keeps last-dim stride == 1, still non-contiguous.
+  Tensor t3d({2, 3, 4}, 0.0f);
+  Tensor t3d_swapped = t3d.transpose(0, 1);
+  EXPECT_EQ(t3d_swapped.strides().back(), 1U);
+  EXPECT_FALSE(t3d_swapped.is_contiguous());
+}
+
 TEST(TensorLifetimeTest, ReshapedAndCopiedTensorsSurviveSourceDestruction) {
   auto make_reshaped = []() {
     Tensor local({2, 3}, {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
