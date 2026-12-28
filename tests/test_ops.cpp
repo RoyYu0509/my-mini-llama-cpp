@@ -1,0 +1,382 @@
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "mini_llama/ops.hpp"
+#include "mini_llama/tensor.hpp"
+
+namespace {
+
+using mini_llama::add;
+using mini_llama::linear;
+using mini_llama::matmul;
+using mini_llama::mul;
+using mini_llama::rmsnorm;
+using mini_llama::silu;
+using mini_llama::softmax;
+using mini_llama::Tensor;
+
+std::string format_indices(const std::vector<std::size_t> &indices) {
+  std::string out = "[";
+  for (std::size_t i = 0; i < indices.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    out += std::to_string(indices[i]);
+  }
+  out += "]";
+  return out;
+}
+
+template <typename Fn>
+::testing::AssertionResult
+check_invalid_arg(const char * /*expr_str*/, const char * /*substr_str*/,
+                  Fn &&fn, const std::string &substr) {
+  try {
+    fn();
+    return ::testing::AssertionFailure()
+           << "Expected: std::invalid_argument containing \"" << substr
+           << "\"\n"
+           << "Actual:   threw nothing";
+  } catch (const std::invalid_argument &e) {
+    if (std::string(e.what()).find(substr) != std::string::npos) {
+      return ::testing::AssertionSuccess();
+    }
+    return ::testing::AssertionFailure()
+           << "Expected: std::invalid_argument containing \"" << substr
+           << "\"\n"
+           << "Actual:   std::invalid_argument (\"" << e.what() << "\")";
+  } catch (const std::exception &e) {
+    return ::testing::AssertionFailure()
+           << "Expected: std::invalid_argument containing \"" << substr
+           << "\"\n"
+           << "Actual:   other std::exception (\"" << e.what() << "\")";
+  }
+}
+
+#define EXPECT_INVALID_ARG(expr, substr)                                       \
+  EXPECT_PRED_FORMAT2(check_invalid_arg, [&] { (void)(expr); }, substr)
+
+void expect_tensor_allclose(const Tensor &actual, const Tensor &expected,
+                            float rtol = 1e-5f, float atol = 1e-6f) {
+  ASSERT_EQ(actual.shape(), expected.shape());
+
+  const auto &shape = actual.shape();
+  std::vector<std::size_t> idx(shape.size(), 0);
+
+  for (std::size_t flat = 0; flat < actual.size(); ++flat) {
+    const float a = actual.at(idx);
+    const float e = expected.at(idx);
+    const float tol = atol + rtol * std::fabs(e);
+
+    EXPECT_TRUE(std::isfinite(a))
+        << "Non-finite actual value at " << format_indices(idx) << ": " << a;
+    EXPECT_LE(std::fabs(a - e), tol)
+        << "Mismatch at " << format_indices(idx) << ": actual=" << a
+        << ", expected=" << e << ", tol=" << tol;
+
+    for (std::size_t d = shape.size(); d-- > 0;) {
+      if (++idx[d] < shape[d]) {
+        break;
+      }
+      idx[d] = 0;
+    }
+  }
+}
+
+// ============================================================================
+// matmul
+// ============================================================================
+
+TEST(OpsMatmulTest, IntegerValuesExact) {
+  // [2, 3] x [3, 2] -> [2, 2]
+  const Tensor a({2, 3}, {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
+  const Tensor b({3, 2}, {7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f});
+  const Tensor expected({2, 2}, {58.0f, 64.0f, 139.0f, 154.0f});
+
+  expect_tensor_allclose(matmul(a, b), expected);
+}
+
+TEST(OpsMatmulTest, FloatValuesWithNegatives) {
+  const Tensor a({2, 3}, {0.5f, -1.25f, 2.0f, -0.75f, 1.5f, 0.25f});
+  const Tensor b({3, 2}, {1.5f, -0.5f, 0.25f, 2.0f, -1.0f, 0.75f});
+  const Tensor expected({2, 2}, {-1.5625f, -1.25f, -1.0f, 3.5625f});
+
+  expect_tensor_allclose(matmul(a, b), expected);
+}
+
+TEST(OpsMatmulTest, SupportsTransposedNonContiguousInputs) {
+  // a_raw: [3, 2], a_t = a_raw^T: [2, 3] = [[1, 3, 5], [2, 4, 6]]
+  // b_raw: [2, 3], b_t = b_raw^T: [3, 2] = [[1, 4], [2, 5], [3, 6]]
+  const Tensor a_raw({3, 2}, {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
+  const Tensor b_raw({2, 3}, {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
+  const Tensor expected({2, 2}, {22.0f, 49.0f, 28.0f, 64.0f});
+
+  expect_tensor_allclose(matmul(a_raw.transpose(0, 1), b_raw.transpose(0, 1)),
+                         expected);
+}
+
+TEST(OpsMatmulTest, ThrowsOnInvalidRankOrShapeMismatch) {
+  const Tensor v1d({3}, {1.0f, 2.0f, 3.0f});
+  const Tensor m2x3({2, 3}, 1.0f);
+  const Tensor m2x2({2, 2}, 1.0f);
+  const Tensor t3d({1, 2, 3}, 1.0f);
+
+  EXPECT_INVALID_ARG(matmul(v1d, m2x3), "matmul:");
+  EXPECT_INVALID_ARG(matmul(m2x3, v1d), "matmul:");
+  EXPECT_INVALID_ARG(matmul(t3d, m2x3), "matmul:");
+  EXPECT_INVALID_ARG(matmul(m2x3, m2x2), "matmul:");
+}
+
+// ============================================================================
+// linear: y = x * weight^T
+// ============================================================================
+
+TEST(OpsLinearTest, IntegerValues1DAnd2D) {
+  const Tensor weight({2, 3}, {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
+
+  // 1D: [3] -> [2]
+  const Tensor x1d({3}, {2.0f, 3.0f, 4.0f});
+  const Tensor expected1d({2}, {20.0f, 47.0f});
+  expect_tensor_allclose(linear(x1d, weight), expected1d);
+
+  // 2D: [2, 3] -> [2, 2]
+  const Tensor x2d({2, 3}, {2.0f, 3.0f, 4.0f, 1.0f, 0.0f, -1.0f});
+  const Tensor expected2d({2, 2}, {20.0f, 47.0f, -2.0f, -2.0f});
+  expect_tensor_allclose(linear(x2d, weight), expected2d);
+}
+
+TEST(OpsLinearTest, FloatValues1DAnd2D) {
+  const Tensor weight({2, 3}, {0.5f, -1.0f, 0.25f, 1.5f, 0.5f, -0.75f});
+
+  const Tensor x1d({3}, {-0.5f, 1.25f, 2.0f});
+  const Tensor expected1d({2}, {-1.0f, -1.625f});
+  expect_tensor_allclose(linear(x1d, weight), expected1d);
+
+  const Tensor x2d({2, 3}, {-0.5f, 1.25f, 2.0f, 1.0f, -0.25f, 0.5f});
+  const Tensor expected2d({2, 2}, {-1.0f, -1.625f, 0.875f, 1.0f});
+  expect_tensor_allclose(linear(x2d, weight), expected2d);
+}
+
+TEST(OpsLinearTest, SupportsTransposedWeight) {
+  // w_raw: [3, 2], w_t = w_raw^T: [2, 3] = [[1, 3, 5], [2, 4, 6]]
+  const Tensor x({3}, {1.0f, 2.0f, 3.0f});
+  const Tensor w_raw({3, 2}, {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
+  const Tensor expected({2}, {22.0f, 28.0f});
+
+  expect_tensor_allclose(linear(x, w_raw.transpose(0, 1)), expected);
+}
+
+TEST(OpsLinearTest, ThrowsOnInvalidRankOrShapeMismatch) {
+  const Tensor x1d({3}, 1.0f);
+  const Tensor x3d({1, 1, 3}, 1.0f);
+  const Tensor w1d({3}, 1.0f);
+  const Tensor w_bad({2, 4}, 1.0f);
+
+  EXPECT_INVALID_ARG(linear(x3d, Tensor({2, 3}, 1.0f)), "linear:");
+  EXPECT_INVALID_ARG(linear(x1d, w1d), "linear:");
+  EXPECT_INVALID_ARG(linear(x1d, w_bad), "linear:");
+}
+
+// ============================================================================
+// rmsnorm
+// ============================================================================
+
+TEST(OpsRmsNormTest, IntegerValuesWithExactAndDefaultEps) {
+  // x = [3, 4], mean(x^2) = 12.5; with eps = 3.5 -> sqrt(16) = 4 -> scale =
+  // 0.25
+  const Tensor x({2}, {3.0f, 4.0f});
+  const Tensor weight({2}, {1.0f, 2.0f});
+
+  expect_tensor_allclose(rmsnorm(x, weight, 3.5f), Tensor({2}, {0.75f, 2.0f}));
+  expect_tensor_allclose(rmsnorm(x, weight),
+                         Tensor({2}, {0.8485278f, 2.2627408f}));
+}
+
+TEST(OpsRmsNormTest, FloatValuesAndZeroInput) {
+  const Tensor x({3}, {-1.5f, 0.5f, 2.25f});
+  const Tensor weight({3}, {0.5f, -1.0f, 1.5f});
+  const Tensor expected({3}, {-0.4723766f, -0.3149177f, 2.1256945f});
+
+  expect_tensor_allclose(rmsnorm(x, weight, 1e-5f), expected);
+
+  // All-zero input must stay finite (zero), not divide by zero.
+  const Tensor zeros({3}, 0.0f);
+  expect_tensor_allclose(rmsnorm(zeros, weight, 1e-5f), Tensor({3}, 0.0f));
+}
+
+TEST(OpsRmsNormTest, ThrowsOnInvalidRankShapeOrEps) {
+  const Tensor x({3}, 1.0f);
+  const Tensor w({3}, 1.0f);
+  const Tensor m2d({1, 3}, 1.0f);
+  const Tensor w_bad({4}, 1.0f);
+
+  EXPECT_INVALID_ARG(rmsnorm(m2d, w), "rmsnorm:");
+  EXPECT_INVALID_ARG(rmsnorm(x, m2d), "rmsnorm:");
+  EXPECT_INVALID_ARG(rmsnorm(x, w_bad), "rmsnorm:");
+
+  EXPECT_INVALID_ARG(rmsnorm(x, w, 0.0f), "rmsnorm:");
+  EXPECT_INVALID_ARG(rmsnorm(x, w, -1e-5f), "rmsnorm:");
+  EXPECT_INVALID_ARG(rmsnorm(x, w, std::numeric_limits<float>::quiet_NaN()),
+                     "rmsnorm:");
+  EXPECT_INVALID_ARG(rmsnorm(x, w, std::numeric_limits<float>::infinity()),
+                     "rmsnorm:");
+}
+
+// ============================================================================
+// softmax
+// ============================================================================
+
+TEST(OpsSoftmaxTest, IntegerAndFloatValues) {
+  const Tensor x_int({3}, {0.0f, -1.0f, -2.0f});
+  const Tensor expected_int({3}, {0.6652410f, 0.2447285f, 0.0900306f});
+  expect_tensor_allclose(softmax(x_int), expected_int);
+
+  const Tensor x_flt({3}, {-0.5f, 1.25f, 0.25f});
+  const Tensor expected_flt({3}, {0.1127192f, 0.6486542f, 0.2386266f});
+  expect_tensor_allclose(softmax(x_flt), expected_flt);
+
+  // Single-element tensor -> probability 1.0
+  expect_tensor_allclose(softmax(Tensor({1}, 42.0f)), Tensor({1}, 1.0f));
+}
+
+TEST(OpsSoftmaxTest, NumericallyStableUnderLargeShifts) {
+  const Tensor expected({3}, {0.6652410f, 0.2447285f, 0.0900306f});
+
+  const Tensor high({3}, {1000.0f, 999.0f, 998.0f});
+  const Tensor low({3}, {-1000.0f, -1001.0f, -1002.0f});
+  const Tensor tie({2}, {1000.0f, 1000.0f});
+
+  const Tensor out_high = softmax(high);
+  const Tensor out_low = softmax(low);
+  const Tensor out_tie = softmax(tie);
+
+  expect_tensor_allclose(out_high, expected);
+  expect_tensor_allclose(out_low, expected);
+  expect_tensor_allclose(out_tie, Tensor({2}, {0.5f, 0.5f}));
+
+  float sum_high = 0.0f;
+  for (std::size_t i = 0; i < out_high.size(); ++i) {
+    sum_high += out_high.at({i});
+  }
+  EXPECT_NEAR(sum_high, 1.0f, 1e-5f);
+}
+
+TEST(OpsSoftmaxTest, ThrowsOnNon1DInput) {
+  EXPECT_INVALID_ARG(softmax(Tensor({2, 3}, 1.0f)), "softmax:");
+}
+
+// ============================================================================
+// silu
+// ============================================================================
+
+TEST(OpsSiluTest, IntegerFloatAndNonContiguous) {
+  const Tensor x_int({4}, {-2.0f, 0.0f, 1.0f, 2.0f});
+  const Tensor expected_int({4}, {-0.2384058f, 0.0f, 0.7310586f, 1.7615942f});
+  expect_tensor_allclose(silu(x_int), expected_int);
+
+  const Tensor x_flt({2, 2}, {-1.5f, -0.25f, 0.75f, 2.5f});
+  const Tensor expected_flt({2, 2},
+                            {-0.2736383f, -0.1094559f, 0.5093840f, 2.3103545f});
+  expect_tensor_allclose(silu(x_flt), expected_flt);
+
+  // Non-contiguous transposed 2x2: [[-1.5, 0.75], [-0.25, 2.5]]
+  const Tensor expected_t({2, 2},
+                          {-0.2736383f, 0.5093840f, -0.1094559f, 2.3103545f});
+  expect_tensor_allclose(silu(x_flt.transpose(0, 1)), expected_t);
+
+  // Large negative input underflows cleanly to 0, not NaN.
+  expect_tensor_allclose(silu(Tensor({2}, {-100.0f, 100.0f})),
+                         Tensor({2}, {0.0f, 100.0f}));
+}
+
+// ============================================================================
+// add & mul
+// ============================================================================
+
+TEST(OpsElementwiseTest, AddIntegerFloatAndNonContiguous) {
+  const Tensor a_int({2, 2}, {1.0f, 2.0f, 3.0f, 4.0f});
+  const Tensor b_int({2, 2}, {10.0f, 20.0f, 30.0f, 40.0f});
+  expect_tensor_allclose(add(a_int, b_int),
+                         Tensor({2, 2}, {11.0f, 22.0f, 33.0f, 44.0f}));
+
+  const Tensor a_flt({3}, {-1.25f, 0.5f, 2.75f});
+  const Tensor b_flt({3}, {0.75f, -1.5f, 0.25f});
+  expect_tensor_allclose(add(a_flt, b_flt), Tensor({3}, {-0.5f, -1.0f, 3.0f}));
+
+  // Non-contiguous: a_int^T = [[1, 3], [2, 4]]
+  expect_tensor_allclose(add(a_int.transpose(0, 1), b_int),
+                         Tensor({2, 2}, {11.0f, 23.0f, 32.0f, 44.0f}));
+}
+
+TEST(OpsElementwiseTest, MulIntegerFloatAndNonContiguous) {
+  const Tensor a_int({2, 2}, {2.0f, 3.0f, 4.0f, 5.0f});
+  const Tensor b_int({2, 2}, {10.0f, -1.0f, 0.0f, 2.0f});
+  expect_tensor_allclose(mul(a_int, b_int),
+                         Tensor({2, 2}, {20.0f, -3.0f, 0.0f, 10.0f}));
+
+  const Tensor a_flt({3}, {-1.5f, 0.25f, 2.5f});
+  const Tensor b_flt({3}, {0.5f, -4.0f, 0.2f});
+  expect_tensor_allclose(mul(a_flt, b_flt), Tensor({3}, {-0.75f, -1.0f, 0.5f}));
+
+  // Non-contiguous: a_int^T = [[2, 4], [3, 5]]
+  expect_tensor_allclose(mul(a_int.transpose(0, 1), b_int),
+                         Tensor({2, 2}, {20.0f, -4.0f, 0.0f, 10.0f}));
+}
+
+TEST(OpsElementwiseTest, ThrowsOnShapeOrRankMismatchNoBroadcasting) {
+  const Tensor v3({3}, 1.0f);
+  const Tensor v4({4}, 1.0f);
+  const Tensor m1x3({1, 3}, 1.0f);
+  const Tensor m2x3({2, 3}, 1.0f);
+  const Tensor m3x2({3, 2}, 1.0f);
+
+  EXPECT_INVALID_ARG(add(v3, v4), "add:");
+  EXPECT_INVALID_ARG(add(v3, m1x3), "add:");
+  EXPECT_INVALID_ARG(add(m1x3, m2x3), "add:");
+  EXPECT_INVALID_ARG(add(m2x3, m3x2), "add:");
+
+  EXPECT_INVALID_ARG(mul(v3, v4), "mul:");
+  EXPECT_INVALID_ARG(mul(v3, m1x3), "mul:");
+  EXPECT_INVALID_ARG(mul(m1x3, m2x3), "mul:");
+  EXPECT_INVALID_ARG(mul(m2x3, m3x2), "mul:");
+}
+
+// ============================================================================
+// Immutability & No-Aliasing
+// ============================================================================
+
+TEST(OpsSafetyTest, OutputsDoNotMutateOrAliasInputs) {
+  const Tensor x({3}, {1000.0f, 999.0f, 998.0f});
+  const Tensor w({3}, {1.0f, 2.0f, 3.0f});
+  const std::vector<float> x_snapshot = x.data();
+  const std::vector<float> w_snapshot = w.data();
+
+  Tensor sm = softmax(x);
+  Tensor rn = rmsnorm(x, w);
+  Tensor si = silu(x);
+  Tensor ad = add(x, w);
+  Tensor mu = mul(x, w);
+
+  EXPECT_EQ(x.data(), x_snapshot);
+  EXPECT_EQ(w.data(), w_snapshot);
+
+  // Mutating returned outputs must never affect inputs.
+  sm.at({0}) = -999.0f;
+  rn.at({0}) = -999.0f;
+  si.at({0}) = -999.0f;
+  ad.at({0}) = -999.0f;
+  mu.at({0}) = -999.0f;
+
+  EXPECT_EQ(x.data(), x_snapshot);
+  EXPECT_EQ(w.data(), w_snapshot);
+  EXPECT_NE(sm.data().data(), x.data().data());
+  EXPECT_NE(ad.data().data(), x.data().data());
+}
+
+} // namespace
