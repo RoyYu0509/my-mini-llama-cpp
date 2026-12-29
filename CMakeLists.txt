@@ -28,12 +28,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     endif()
 endif()
 
+include(FetchContent)
+
+# ==== 第三方依赖 (nlohmann/json, 仅 PRIVATE 链接到 mini_llama_core) ====
+set(JSON_BuildTests OFF CACHE INTERNAL "")
+FetchContent_Declare(
+    nlohmann_json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
 # ==== Gtest 相关的内容 ====
 option(MINI_LLAMA_BUILD_TESTS "Build unit tests" ON)
 if(MINI_LLAMA_BUILD_TESTS)
     enable_testing()
     # 1. 如果没配置自动配置
-    include(FetchContent)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(
         googletest
@@ -47,6 +57,7 @@ if(MINI_LLAMA_BUILD_TESTS)
         tests/test_tensor.cpp
         tests/test_ops.cpp
         tests/test_kv_cache.cpp
+        tests/test_model_loader.cpp
     )
     target_link_libraries(mini_llama_tests PRIVATE mini_llama_core GTest::gtest_main)
     target_link_libraries(mini_llama_tests PRIVATE mini_llama_build_options) # (OPTIONAL 的) -Warning, -ASan 和 -UBSan 的 options
@@ -62,8 +73,11 @@ add_library(mini_llama_core STATIC
     src/tensor.cpp
     src/ops.cpp
     src/kv_cache.cpp
+    src/mlma_format.cpp
+    src/model.cpp
 ) # mini_llama_core 是一个 STATIC Lib
 target_include_directories(mini_llama_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include) # 告诉 preprocessor Header 在哪里
+target_link_libraries(mini_llama_core PRIVATE nlohmann_json::nlohmann_json)
 target_link_libraries(mini_llama_core PRIVATE mini_llama_build_options) # (OPTIONAL 的) -Warning, -ASan 和 -UBSan 的 options
 
 # === 生成 llama.cpp 的可执行文件 ===
