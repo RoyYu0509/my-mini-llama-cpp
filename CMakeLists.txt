@@ -46,6 +46,7 @@ if(MINI_LLAMA_BUILD_TESTS)
         tests/test_smoke.cpp
         tests/test_tensor.cpp
         tests/test_ops.cpp
+        tests/test_kv_cache.cpp
     )
     target_link_libraries(mini_llama_tests PRIVATE mini_llama_core GTest::gtest_main)
     target_link_libraries(mini_llama_tests PRIVATE mini_llama_build_options) # (OPTIONAL 的) -Warning, -ASan 和 -UBSan 的 options
@@ -60,6 +61,7 @@ add_library(mini_llama_core STATIC
     src/buffer.cpp
     src/tensor.cpp
     src/ops.cpp
+    src/kv_cache.cpp
 ) # mini_llama_core 是一个 STATIC Lib
 target_include_directories(mini_llama_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include) # 告诉 preprocessor Header 在哪里
 target_link_libraries(mini_llama_core PRIVATE mini_llama_build_options) # (OPTIONAL 的) -Warning, -ASan 和 -UBSan 的 options
